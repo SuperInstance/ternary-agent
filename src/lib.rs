@@ -134,8 +134,7 @@ impl AgentMemory {
         for entry in &mut self.long_term {
             entry.strength *= long_term_factor;
         }
-        self.long_term
-            .retain(|e| e.strength >= min_strength);
+        self.long_term.retain(|e| e.strength >= min_strength);
     }
 
     /// Total number of memories (short + long).
@@ -386,7 +385,11 @@ impl AgentPool {
     /// Return agent IDs sorted by fitness descending (best first).
     pub fn ranked(&self) -> Vec<u64> {
         let mut ids: Vec<&Agent> = self.agents.values().collect();
-        ids.sort_by(|a, b| b.fitness.partial_cmp(&a.fitness).unwrap_or(std::cmp::Ordering::Equal));
+        ids.sort_by(|a, b| {
+            b.fitness
+                .partial_cmp(&a.fitness)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
         ids.iter().map(|a| a.id).collect()
     }
 
@@ -569,7 +572,12 @@ mod tests {
     #[test]
     fn communication_send_receive() {
         let mut bus = AgentCommunication::new();
-        bus.send(AgentMessage { from: 1, to: 2, tag: "hello".into(), payload: "world".into() });
+        bus.send(AgentMessage {
+            from: 1,
+            to: 2,
+            tag: "hello".into(),
+            payload: "world".into(),
+        });
         assert_eq!(bus.pending(2), 1);
         let msgs = bus.receive(2);
         assert_eq!(msgs.len(), 1);
