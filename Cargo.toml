@@ -1,7 +1,8 @@
 [package]
 repository = "https://github.com/SuperInstance/ternary-agent"
 name = "ternary-agent"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
+exclude = ["CONTRIBUTING.md", "AGENT.md", "CLAUDE.md", "memory/", "target/"]
 license = "MIT"
 description = "Core agent types for the ternary ecosystem with avoid/explore/choose states"

@@ -46,6 +46,11 @@ impl TernaryState {
         }
     }
 
+    /// Like [`Self::from_trit`], but `None` for any other number.
+    pub fn try_from_trit(trit: i8) -> Option<Self> {
+        (-1..=1).contains(&trit).then(|| Self::from_trit(trit))
+    }
+
     /// Cycle to the next state: Avoid → Explore → Choose → Avoid.
     pub fn next(self) -> Self {
         match self {
@@ -98,24 +103,28 @@ impl AgentMemory {
 
     /// Commit a short-term memory into long-term memory with initial strength 1.0.
     ///
+    /// The newest observation wins and replaces any long-term entry with the
+    /// same key. Older observations of the key are dropped.
+    ///
     /// Returns false if no short-term entry with that key exists.
     pub fn commit(&mut self, key: &str) -> bool {
-        if let Some(pos) = self.short_term.iter().position(|e| e.key == key) {
-            let entry = self.short_term.remove(pos);
-            self.long_term.push(MemoryEntry {
-                strength: 1.0,
-                ..entry
-            });
-            true
-        } else {
-            false
-        }
+        let Some(pos) = self.short_term.iter().rposition(|e| e.key == key) else {
+            return false;
+        };
+        let entry = self.short_term.remove(pos);
+        self.short_term.retain(|e| e.key != key);
+        self.long_term.retain(|e| e.key != key);
+        self.long_term.push(MemoryEntry {
+            strength: 1.0,
+            ..entry
+        });
+        true
     }
 
     /// Recall a memory — checks short-term first, then long-term.
     /// Returns the value and current strength, or None if not found.
     pub fn recall(&self, key: &str) -> Option<(&str, f64)> {
-        if let Some(entry) = self.short_term.iter().find(|e| e.key == key) {
+        if let Some(entry) = self.short_term.iter().rev().find(|e| e.key == key) {
             return Some((&entry.value, entry.strength));
         }
         self.long_term
@@ -127,15 +136,20 @@ impl AgentMemory {
     /// Decay memories. If `clear_short_term` is true, short-term is wiped.
     /// Long-term entries have their strength multiplied by `long_term_factor`.
     /// Entries below `min_strength` are pruned.
+    ///
+    /// If the factor is negative or not finite, or `min_strength` is NaN,
+    /// long-term memory is left unchanged.
     pub fn decay(&mut self, clear_short_term: bool, long_term_factor: f64, min_strength: f64) {
         if clear_short_term {
             self.short_term.clear();
         }
+        if !long_term_factor.is_finite() || long_term_factor < 0.0 || min_strength.is_nan() {
+            return;
+        }
         for entry in &mut self.long_term {
             entry.strength *= long_term_factor;
         }
-        self.long_term
-            .retain(|e| e.strength >= min_strength);
+        self.long_term.retain(|e| e.strength >= min_strength);
     }
 
     /// Total number of memories (short + long).
@@ -314,8 +328,9 @@ impl Agent {
         self
     }
 
-    /// Tick the agent: run the behavior strategy (if any) to update state,
-    /// then decay memory.
+    /// Tick the agent: run the behavior strategy (if any) to update state
+    /// and record the score as fitness. Memory is not decayed; call
+    /// `memory.decay` for that.
     pub fn tick(&mut self, score: f64) {
         if let Some(ref mut b) = self.behavior {
             self.state = b.execute(self.state, score);
@@ -354,9 +369,10 @@ impl AgentPool {
         }
     }
 
-    /// Add an agent to the pool.
-    pub fn add(&mut self, agent: Agent) {
-        self.agents.insert(agent.id, agent);
+    /// Add an agent to the pool. An agent with the same id is replaced and
+    /// returned.
+    pub fn add(&mut self, agent: Agent) -> Option<Agent> {
+        self.agents.insert(agent.id, agent)
     }
 
     /// Remove an agent, returning it if it existed.
@@ -383,11 +399,21 @@ impl AgentPool {
         self.agents.is_empty()
     }
 
-    /// Return agent IDs sorted by fitness descending (best first).
+    /// Return agent IDs sorted by fitness descending (best first). Equal
+    /// fitness is ordered by id, and a NaN fitness ranks last.
     pub fn ranked(&self) -> Vec<u64> {
-        let mut ids: Vec<&Agent> = self.agents.values().collect();
-        ids.sort_by(|a, b| b.fitness.partial_cmp(&a.fitness).unwrap_or(std::cmp::Ordering::Equal));
-        ids.iter().map(|a| a.id).collect()
+        let key = |a: &Agent| {
+            let f = a.fitness + 0.0; // turns -0.0 into 0.0
+            (!f.is_nan(), if f.is_nan() { 0.0 } else { f })
+        };
+        let mut agents: Vec<&Agent> = self.agents.values().collect();
+        agents.sort_by(|a, b| {
+            let ((ka, fa), (kb, fb)) = (key(a), key(b));
+            kb.cmp(&ka)
+                .then_with(|| fb.total_cmp(&fa))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        agents.iter().map(|a| a.id).collect()
     }
 
     /// Average fitness across all agents. Returns 0.0 for empty pool.
@@ -405,9 +431,11 @@ impl AgentPool {
         }
     }
 
-    /// Return all agent IDs.
+    /// Return all agent IDs, smallest first.
     pub fn ids(&self) -> Vec<u64> {
-        self.agents.keys().copied().collect()
+        let mut ids: Vec<u64> = self.agents.keys().copied().collect();
+        ids.sort_unstable();
+        ids
     }
 }
 
@@ -569,7 +597,12 @@ mod tests {
     #[test]
     fn communication_send_receive() {
         let mut bus = AgentCommunication::new();
-        bus.send(AgentMessage { from: 1, to: 2, tag: "hello".into(), payload: "world".into() });
+        bus.send(AgentMessage {
+            from: 1,
+            to: 2,
+            tag: "hello".into(),
+            payload: "world".into(),
+        });
         assert_eq!(bus.pending(2), 1);
         let msgs = bus.receive(2);
         assert_eq!(msgs.len(), 1);
